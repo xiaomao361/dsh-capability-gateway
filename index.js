@@ -48,6 +48,7 @@ export function apply(ctx, rawConfig) {
   }
 
   const validateArguments = createArgumentValidator()
+  const hasRegistries = typeof ctx.tools.selectBaseRoot === 'function' && typeof ctx.tools.getAll === 'function'
   const hasScopedExecutors = typeof ctx.tools.selectExecutor === 'function'
   const hasLegacyToolMode = !hasScopedExecutors && typeof ctx.tools.modeFor === 'function'
   // Presentation adapter only: never replace methods on the live registry or
@@ -61,6 +62,11 @@ export function apply(ctx, rawConfig) {
     sdkSchemas: scope => ctx.tools.sdkSchemas(scope).filter(schema => !serverOf(schema.name)),
   }) : null
   function toolPresentation(scope) {
+    if (hasRegistries) {
+      const root = ctx.tools.selectBaseRoot(scope)
+      if (typeof root.bindings !== 'function') return { mode: 'native', presentation: 'native' }
+      return { mode: 'ptc', presentation: typeof root.renderSdk === 'function' ? 'gateway-sdk' : 'native-sdk', root }
+    }
     if (hasLegacyToolMode) {
       const mode = ctx.tools.modeFor(scope)
       return { mode, presentation: mode === 'native' ? 'gateway' : ptcSdkSection ? 'gateway-sdk' : 'native-sdk' }
@@ -112,7 +118,7 @@ export function apply(ctx, rawConfig) {
     return next()
   })
   ctx.on('tools/execute', async (exec, next) => {
-    const parent = exec.parent && traces.get(exec.parent)
+    const parent = traces.get(exec.parent?.token ?? exec.parent)
     const tracked = serverOf(exec.name)
     if (parent && parent.action === 'call') parent.dispatched = true
     try { return await next() }
@@ -122,7 +128,7 @@ export function apply(ctx, rawConfig) {
     }
   })
   ctx.on('tools/result', (exec, result) => {
-    const nested = exec.parent && traces.get(exec.parent)
+    const nested = traces.get(exec.parent?.token ?? exec.parent)
     if (nested && nested.action === 'call') return
     const isGateway = exec.name === TOOL_NAME
     const managedMcp = config.wrapMcp && serverOf(exec.name)
@@ -280,9 +286,24 @@ export function apply(ctx, rawConfig) {
 
   // ── MCP discovery (native registry is the source of truth) ─────────────────
 
+  // DSH 0.3 pins native declarations and PTC bindings separately. A replacement
+  // with the same name must wait for the next step, even if it is visible now.
+  function toolSchemas(exec) {
+    const { agent, toolStep } = exec ?? {}
+    if (!hasRegistries) return ctx.tools.schemas(agent, exec?.toolSet)
+    const { root } = toolPresentation(agent)
+    if (root) {
+      if (!toolStep) return root.bindings(agent)
+      if (!root.declaredBy(toolStep)) return []
+      const current = new Set(root.bindings(agent))
+      return root.bindings(agent, toolStep).filter(tool => current.has(tool))
+    }
+    return ctx.tools.getAll(agent).filter(tool => !toolStep || toolStep.declares(tool))
+  }
+
   function wrappedSchemas(exec) {
     if (!config.wrapMcp || config.mcpServers.length === 0) return []
-    return ctx.tools.schemas(exec?.agent, exec?.toolSet).filter((schema) => serverOf(schema.name) !== undefined)
+    return toolSchemas(exec).filter((schema) => serverOf(schema.name) !== undefined)
   }
 
   function serverOf(toolName) {
@@ -298,7 +319,7 @@ export function apply(ctx, rawConfig) {
   // globally: that loses the caller's scoped policies and model/account context.
   ctx.on('system-prompt/assemble', async (assembly, context, next) => {
     const result = await next()
-    const names = new Set(wrappedSchemas({ agent: context.scope, toolSet: context.toolSet }).map((tool) => tool.name))
+    const names = new Set(wrappedSchemas({ agent: context.scope, toolSet: context.toolSet, toolStep: context.toolStep }).map((tool) => tool.name))
     let index = []
     let indexError = null
     if (config.promptIndex) {
@@ -314,7 +335,13 @@ export function apply(ctx, rawConfig) {
           if (hasLegacyToolMode && ptcSdkSection && ctx.tools.modeFor(context.scope) !== 'native') {
             return { ...section, text: ptcSdkSection.text(context) }
           }
-          const { sdk } = hasScopedExecutors ? toolPresentation(context.scope) : {}
+          const { sdk, root } = hasScopedExecutors || hasRegistries ? toolPresentation(context.scope) : {}
+          if (section.text && typeof root?.renderSdk === 'function' && context.toolStep && root.declaredBy(context.toolStep)) {
+            // Render a filtered view. Keep the live registry and pinned bindings intact.
+            const view = Object.create(root)
+            view.bindings = (...args) => root.bindings(...args).filter(tool => !names.has(tool.name))
+            return { ...section, text: view.renderSdk(context.toolStep) }
+          }
           if (section.text && sdk) {
             const definitions = ctx.tools.definitions(context.scope, context.toolSet)
             return { ...section, text: sdk.text(definitions.filter(tool => !names.has(tool.name))) }
@@ -534,18 +561,40 @@ export function apply(ctx, rawConfig) {
       arguments: args ?? {},
       signal: exec.signal,
       agent: exec.agent,
-      parent: exec.token,
+      parent: hasRegistries ? { token: exec.token, host: exec.host } : exec.token,
       rootCallId: exec.rootCallId ?? exec.callId,
     }
     let result
-    if (hasScopedExecutors) {
+    if (hasScopedExecutors || hasRegistries) {
       // Top-level execute() only accepts batches. Use the selected executor's
       // nested pipeline, retaining step admission, policy, and call lineage.
-      const { pipeline } = ctx.tools.selectExecutor(exec.agent)
+      let pipeline
+      if (hasRegistries) {
+        input.toolStep = exec.toolStep
+        const { root } = toolPresentation(exec.agent)
+        if (root) pipeline = root.pipeline
+        else {
+          // Native roots expose entries only. Use DSH's shared pipeline with
+          // the same scoped lookup and exact step check as ToolsService.execute.
+          const { ToolExecutionPipeline } = await import('@deepseek-ai/dsh-tools/pipeline').catch(error => {
+            if (error.code !== 'ERR_MODULE_NOT_FOUND' && error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error
+            throw new Error('unavailable: the host tool pipeline could not be loaded', { cause: error })
+          })
+          pipeline = new ToolExecutionPipeline(ctx, {
+            get(name, agent, step) {
+              const tool = ctx.tools.get(name, agent)
+              return tool && (!step || step.declares(tool)) ? tool : undefined
+            },
+          })
+        }
+      } else {
+        input.toolSet = exec.toolSet
+        pipeline = ctx.tools.selectExecutor(exec.agent).pipeline
+      }
       if (!['prepare', 'dispatch', 'complete'].every(method => typeof pipeline?.[method] === 'function')) {
         throw new Error('unavailable: the selected executor does not support nested MCP calls')
       }
-      const prepared = await pipeline.prepare({ ...input, toolSet: exec.toolSet })
+      const prepared = await pipeline.prepare(input)
       const outcome = prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared
       result = await pipeline.complete(prepared.exec, outcome)
     } else if (hasLegacyToolMode && typeof ctx.tools.execute === 'function') {
@@ -606,7 +655,7 @@ export function apply(ctx, rawConfig) {
         previous.phase = previous.observations.some(x => x.phase === 'failed') ? 'failed' : 'unobserved'
       }
     }
-    const schemas = kind === 'skill' ? [] : ctx.tools.schemas(exec.agent)
+    const schemas = kind === 'skill' ? [] : toolSchemas(exec)
     const groups = new Map([...new Set([...(kind === 'skill' ? [] : config.mcpServers), ...configurations.keys()])].map(server => [server, []]))
     for (const schema of schemas) {
       const server = serverOf(schema.name) ?? /^mcp__(.*?)__/.exec(schema.name)?.[1]

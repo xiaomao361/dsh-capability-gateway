@@ -11,7 +11,7 @@ It is a DeepSeek Harness host + client plugin. It does not proxy remote traffic,
 ## What it changes
 
 - **Managed skills** leave the model-facing skill catalog. They stay user-invocable and are loaded through `capability`.
-- **Managed MCP servers** are searchable and callable on demand through the gateway. Calls use the host's permission and guard chain. In native mode, DSH `0.2.1-rc.5` supports trimming tool declarations and DSH `0.2.2-rc.1` retains them.
+- **Managed MCP servers** are searchable and callable on demand through the gateway. Calls use the host's permission and guard chain. In native mode, DSH `0.2.1-rc.5` supports trimming tool declarations while DSH `0.2.2-rc.1` and `0.3.0-rc.1` retain them.
 - **PTC mode** keeps `run_code` and the `capability` SDK binding. Where the host supports SDK trimming, the gateway omits managed MCP declarations. Search or inspect tools on demand and call them through `tools.capability`. Status and inventory show when the host retains the original SDK.
 - **One tool** (`capability`) searches, inspects, and invokes managed capabilities.
 - **A bounded name index** is added to the system prompt so the model knows *which* capabilities exist even when lexical search would miss them. Names only — no descriptions, no schemas.
@@ -19,13 +19,13 @@ It is a DeepSeek Harness host + client plugin. It does not proxy remote traffic,
 
 ## Install
 
-Starting with 0.6.1, the gateway accepts DSH 0.2 releases and prereleases from `0.2.1-rc.5` onward. Upgrades within that range require no plugin update to pass the compatibility check. DSH 0.3 prereleases and releases require separate validation. The gateway selects the host API at runtime. Automated regression covers `0.2.1-rc.5` and `0.2.2-rc.1`.
+Gateway 0.8.0 accepts DSH releases and prereleases in `>=0.2.1-rc.5 <0.4.0-0`. It selects the available host APIs at runtime. Automated regression covers `0.2.1-rc.5`, `0.2.2-rc.1` and `0.3.0-rc.1`. DSH 0.4 needs a fresh compatibility check because the gateway uses the host's tool registry and execution pipeline.
 
 ```sh
 # from your DSH profile directory
 pnpm add link:/path/to/dsh-capability-gateway
-# Or install from npm: pnpm add dsh-capability-gateway@0.7.1
-# Or install a local package: pnpm add /path/to/dsh-capability-gateway-0.7.1.tgz
+# Or install from npm: pnpm add dsh-capability-gateway@0.8.0
+# Or install a local package: pnpm add /path/to/dsh-capability-gateway-0.8.0.tgz
 ```
 
 Register the bundle in `~/.dsh/profiles/<profile>/package.json` so the plugin layer is applied:

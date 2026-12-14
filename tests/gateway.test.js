@@ -10,30 +10,37 @@ const runtime = await loadRuntime()
 after(async () => { if (runtime.extracted) await rm(runtime.extracted, { recursive: true, force: true }) })
 const { Context, SystemPrompt, ToolRuntime, SkillRegistry, filesystem, createScope } = runtime
 
+const registries = Boolean(runtime.NativeRegistry)
 const scopedExecutors = Boolean(runtime.NativeExecutor)
+const batchExecution = registries || scopedExecutors
 
-test('DSH compatibility admits later 0.2 releases and rejects 0.3 prereleases', { skip: !scopedExecutors }, async () => {
+test('DSH compatibility includes 0.2 and 0.3 releases and prereleases', { skip: !runtime.appBoot.evaluatePluginCompatibility }, async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  if (registries) {
+    // DSH supplies its pipeline to linked plugins only for declared peers.
+    assert.ok(manifest.peerDependencies['@deepseek-ai/dsh-tools'])
+    assert.equal(manifest.peerDependenciesMeta['@deepseek-ai/dsh-tools'].optional, true)
+  }
   const check = version => runtime.appBoot.evaluatePluginCompatibility(manifest, {}, version)
-  for (const version of ['0.2.1-rc.5', '0.2.2-rc.1', '0.2.2', '0.2.3-rc.1']) {
+  for (const version of ['0.2.1-rc.5', '0.2.2-rc.1', '0.2.2', '0.2.3-rc.1', '0.3.0-rc.1', '0.3.0', '0.3.1-rc.2']) {
     assert.equal(check(version), undefined, version)
   }
-  for (const version of ['0.2.1-rc.4', '0.3.0-rc.1', '0.3.0']) {
+  for (const version of ['0.2.1-rc.4', '0.4.0-rc.1', '0.4.0']) {
     assert.ok(check(version), version)
   }
 })
 
 async function executeFixture(ctx, input) {
-  if (!scopedExecutors) return ctx.tools.execute(input)
+  if (!batchExecution) return ctx.tools.execute(input)
   if (input.parent) {
-    const { pipeline } = ctx.tools.selectExecutor(input.agent)
+    const { pipeline } = registries ? ctx.tools.selectBaseRoot(input.agent) : ctx.tools.selectExecutor(input.agent)
     const prepared = await pipeline.prepare(input)
     const outcome = prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared
     return pipeline.complete(prepared.exec, outcome)
   }
   const batch = await ctx.tools.execute({
     calls: [{ type: 'toolCall', id: input.callId, name: input.name, arguments: JSON.stringify(input.arguments) }],
-    agent: input.agent, signal: input.signal, toolSet: input.toolSet,
+    agent: input.agent, signal: input.signal, toolSet: input.toolSet, toolStep: input.toolStep,
   })
   return batch.results[0].result
 }
@@ -44,9 +51,9 @@ async function setup(t, config = {}) {
   await mkdir(skillRoot)
   const ctx = new Context()
   t.after(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
-  await ctx.plugin(SystemPrompt, {}).await()
+  for (const service of [...runtime.promptDependencies, SystemPrompt]) await ctx.plugin(service, {}).await()
   await ctx.plugin(ToolRuntime, {}).await()
-  if (scopedExecutors) await ctx.plugin(runtime.NativeExecutor).await()
+  if (batchExecution) await ctx.plugin(runtime.NativeRegistry ?? runtime.NativeExecutor).await()
   await ctx.plugin(SkillRegistry, {}).await()
   const owner = ctx.plugin({ inject: ['tools', 'skills', 'systemPrompt'], apply() {} })
   await owner.await()
@@ -72,11 +79,13 @@ async function setup(t, config = {}) {
     signal: new AbortController().signal, agent, ...opts,
   })
   async function enablePtc() {
-    if (scopedExecutors) await agent.ctx.plugin(runtime.PtcExecutor, {}).await()
+    if (batchExecution) await agent.ctx.plugin(runtime.PtcRegistry ?? runtime.PtcExecutor, {}).await()
     else agent.ctx.tools.presentAs('ptc')
   }
-  const sdkSchemas = () => scopedExecutors ? ctx.tools.schemas(agent) : ctx.tools.sdkSchemas(agent)
-  return { ctx, fiber, agent, root, skillRoot, registerTool, invoke, enablePtc, sdkSchemas, calls: () => calls }
+  const step = () => runtime.ToolStep?.capture(ctx.tools, agent)
+  const assemble = () => ctx.systemPrompt.assemble({ scope: agent, toolStep: step() })
+  const sdkSchemas = () => registries ? ctx.tools.selectBaseRoot(agent).bindings(agent) : scopedExecutors ? ctx.tools.schemas(agent) : ctx.tools.sdkSchemas(agent)
+  return { ctx, fiber, agent, root, skillRoot, registerTool, invoke, enablePtc, sdkSchemas, step, assemble, calls: () => calls }
 }
 
 function text(result) { return result.content.filter(x => x.type === 'text').map(x => x.text).join('\n') }
@@ -98,8 +107,8 @@ test('native prompt follows the host presentation contract and proxy retains cal
   const f = await setup(t)
   f.registerTool()
   f.registerTool('mcp__other__echo')
-  const prompt = await f.ctx.systemPrompt.assemble({ scope: f.agent })
-  assert.equal(prompt.tools.some(x => x.name === 'mcp__bosun__echo'), scopedExecutors)
+  const prompt = await f.assemble()
+  assert.equal(prompt.tools.some(x => x.name === 'mcp__bosun__echo'), batchExecution)
   assert.ok(prompt.tools.some(x => x.name === 'mcp__other__echo'))
   assert.ok(f.ctx.tools.get('mcp__bosun__echo', f.agent))
   assert.match(text(await f.invoke({ action: 'describe', name: 'mcp__bosun__echo' })), /Parameters \(JSON Schema\)/)
@@ -131,6 +140,39 @@ test('MCP names with trailing underscores remain discoverable and managed', asyn
   assert.equal(server.managed, true)
   assert.deepEqual(server.tools.map(row => row.name), [name])
 })
+
+for (const mode of ['native', 'ptc']) {
+  test(`DSH 0.3 ${mode} rejects a replaced MCP definition until the next step`, { skip: !registries }, async t => {
+    const f = await setup(t)
+    const remove = f.registerTool()
+    const ptc = mode === 'ptc'
+    if (ptc) {
+      await f.ctx.plugin({ apply(ctx) { ctx.provide('ptcRuntime', { language: 'typescript', programFormat: 'function-body' }) } }).await()
+      await f.enablePtc()
+    }
+    const capture = async () => {
+      const toolStep = f.step()
+      await f.ctx.systemPrompt.assemble({ scope: f.agent, toolStep })
+      return { toolStep, parent: ptc ? { token: {} } : undefined }
+    }
+    const previous = await capture()
+    remove()
+    f.registerTool()
+    const name = 'mcp__bosun__echo'
+    for (const action of ['describe', 'call']) {
+      const result = await f.invoke({ action, name }, previous)
+      assert.ok(result.isError, text(result))
+      assert.match(text(result), /unavailable:/)
+    }
+    assert.equal(f.calls(), 0)
+    const result = await f.invoke({ action: 'call', name }, await capture())
+    assert.ok(!result.isError, text(result))
+    assert.equal(f.calls(), 1)
+    const { activity } = await f.ctx.capabilityGateway.snapshot()
+    assert.equal(activity.stats.calls, 2)
+    assert.equal(activity.stats.callSuccesses, 1)
+  })
+}
 
 test('scoped executor dispatch respects the host step admission', { skip: !scopedExecutors }, async t => {
   const f = await setup(t)
@@ -280,7 +322,7 @@ test('plugin unload restores native exposure and removes shadow/provider/hint', 
   assert.equal((await f.ctx.skills.list({ scope: f.agent })).find(x => x.name === 'diagnostic').invocation.modelInvocable, false)
   await f.fiber.dispose()
   assert.equal(f.ctx.tools.get('capability'), undefined)
-  const prompt = await f.ctx.systemPrompt.assemble({ scope: f.agent })
+  const prompt = await f.assemble()
   assert.ok(prompt.tools.some(x => x.name === 'mcp__bosun__echo'))
   assert.ok(!prompt.sections.some(x => x.name === 'capability-gateway'))
   assert.equal((await f.ctx.skills.list({ scope: f.agent })).find(x => x.name === 'diagnostic').invocation.modelInvocable, true)
@@ -290,7 +332,7 @@ test('disabled plugin leaves native schemas unchanged', async t => {
   const f = await setup(t, { enabled: false, skillRoots: ['~/.dsh/skills'] })
   f.registerTool()
   assert.equal(f.ctx.tools.get('capability'), undefined)
-  assert.ok((await f.ctx.systemPrompt.assemble({ scope: f.agent })).tools.some(x => x.name === 'mcp__bosun__echo'))
+  assert.ok((await f.assemble()).tools.some(x => x.name === 'mcp__bosun__echo'))
 })
 
 test('invalid arguments and upstream failures remain errors', async t => {
@@ -318,12 +360,12 @@ test('PTC SDK hides managed declarations while keeping scoped execution and nati
   f.registerTool('mcp__other__echo')
   await f.ctx.plugin({ apply(ctx) { ctx.provide('ptcRuntime', { language: 'typescript', programFormat: 'function-body' }) } }).await()
   await f.enablePtc()
-  const prompt = await f.ctx.systemPrompt.assemble({ scope: f.agent })
+  const prompt = await f.assemble()
   const sdk = prompt.sections.find(x => x.name === 'tools:sdk').text
   assert.ok(!sdk.includes('mcp__bosun__echo'))
   assert.ok(sdk.includes('mcp__other__echo'))
   assert.ok(sdk.includes('capability'))
-  const original = scopedExecutors
+  const original = registries ? f.ctx.tools.selectBaseRoot(f.agent).renderSdk(f.step()) : scopedExecutors
     ? f.ctx.tools.selectExecutor(f.agent).renderSdk(f.ctx.tools.definitions(f.agent))
     : f.ctx.tools.sdkSection().text({ scope: f.agent })
   assert.ok(sdk.length < original.length, 'managed declarations must reduce the SDK prompt')
@@ -350,15 +392,17 @@ test('native run_code dispatches capability through the scheduler and preserves 
     ctx.provide('ptcRuntime', {
       language: 'typescript', programFormat: 'function-body', release() {}, resolve: input => input,
       async run(input) {
-        try { return { logs: [], value: await new AsyncFunction('tools', input.program)(input.bindings[0].functions) } }
-        catch (error) { return { logs: [], error: { kind: 'fixture', message: error.message } } }
+        try {
+          const value = await new AsyncFunction('tools', input.program)(input.bindings[0].functions)
+          return { output: [{ type: 'text', text: JSON.stringify(value) }], logs: [], value }
+        } catch (error) { return { output: [], logs: [], error: { kind: 'fixture', message: error.message } } }
       },
     })
   } }).await()
   await f.enablePtc()
   const run = () => executeFixture(f.ctx, { callId: 'ptc-root', name: 'run_code',
     arguments: { code: 'return await tools.capability({ action: "call", name: "mcp__bosun__echo", arguments: { value: "ptc-ok" } })', description: 'Isolated gateway call' },
-    signal: new AbortController().signal, agent: f.agent })
+    signal: new AbortController().signal, agent: f.agent, toolStep: f.step() })
   const success = await run()
   assert.ok(!success.isError, text(success))
   assert.match(text(success), /ptc-ok/)
@@ -375,16 +419,16 @@ test('PTC rendering stays scoped, updates with tools, and unload restores declar
   const remove = f.registerTool()
   await f.ctx.plugin({ apply(ctx) { ctx.provide('ptcRuntime', { language: 'typescript', programFormat: 'function-body' }) } }).await()
   await f.enablePtc()
-  const sdk = async () => (await f.ctx.systemPrompt.assemble({ scope: f.agent })).sections.find(x => x.name === 'tools:sdk').text
+  const sdk = async () => (await f.assemble()).sections.find(x => x.name === 'tools:sdk').text
   const first = await sdk()
   const second = await sdk()
   assert.equal(first, second)
-  const hint = async () => (await f.ctx.systemPrompt.assemble({ scope: f.agent })).sections.find(x => x.name === 'capability-gateway').text
+  const hint = async () => (await f.assemble()).sections.find(x => x.name === 'capability-gateway').text
   assert.equal((await hint()).split('mcp__bosun__echo').length - 1, 1, 'repeated assembly must not accumulate names')
   const snapshot = await f.ctx.capabilityGateway.snapshot({ agentId: 'fixture-agent' })
   assert.equal(snapshot.inventory.mcp.find(x => x.name === 'bosun').presentation, 'gateway-sdk')
   const native = await f.ctx.systemPrompt.assemble()
-  assert.equal(native.tools.some(x => x.name === 'mcp__bosun__echo'), scopedExecutors)
+  assert.equal(native.tools.some(x => x.name === 'mcp__bosun__echo'), batchExecution)
   assert.ok(!native.sections.some(x => x.name === 'tools:sdk' && x.text))
   remove()
   assert.ok(!(await hint()).includes('mcp__bosun__echo'), 'removed tools must not linger in the name index')
@@ -395,13 +439,13 @@ test('PTC rendering stays scoped, updates with tools, and unload restores declar
   assert.ok((await sdk()).includes('mcp__bosun__new'))
 })
 
-test('Python PTC SDK uses the host renderer and omits only managed tools', async t => {
+test('Python PTC SDK uses the host renderer and omits only managed tools', { skip: registries && 'DSH 0.3 only supports TypeScript PTC' }, async t => {
   const f = await setup(t)
   f.registerTool()
   f.registerTool('mcp__other__echo')
   await f.ctx.plugin({ apply(ctx) { ctx.provide('ptcRuntime', { language: 'python', programFormat: 'program' }) } }).await()
   await f.enablePtc()
-  const prompt = await f.ctx.systemPrompt.assemble({ scope: f.agent })
+  const prompt = await f.assemble()
   const sdk = prompt.sections.find(x => x.name === 'tools:sdk').text
   assert.ok(!sdk.includes('mcp__bosun__echo'))
   assert.ok(sdk.includes('mcp__other__echo'))
@@ -413,7 +457,7 @@ test('PTC renderer failures stay explicit instead of yielding an empty successfu
   f.registerTool()
   await f.ctx.plugin({ apply(ctx) { ctx.provide('ptcRuntime', { language: 'unsupported-fixture', programFormat: 'program' }) } }).await()
   await f.enablePtc()
-  await assert.rejects(f.ctx.systemPrompt.assemble({ scope: f.agent }), /no SDK renderer registered|render is not a function/)
+  await assert.rejects(f.assemble(), /no SDK renderer registered|render is not a function|unsupported PTC runtime language/)
 })
 
 test('disabled and unwrapped PTC gateways leave the host SDK unchanged', async t => {
@@ -422,12 +466,12 @@ test('disabled and unwrapped PTC gateways leave the host SDK unchanged', async t
     f.registerTool()
     await f.ctx.plugin({ apply(ctx) { ctx.provide('ptcRuntime', { language: 'typescript', programFormat: 'function-body' }) } }).await()
     await f.enablePtc()
-    const sdk = (await f.ctx.systemPrompt.assemble({ scope: f.agent })).sections.find(x => x.name === 'tools:sdk').text
+    const sdk = (await f.assemble()).sections.find(x => x.name === 'tools:sdk').text
     assert.ok(sdk.includes('mcp__bosun__echo'))
   }
 })
 
-test('unsupported legacy PTC presentation API retains the SDK with an explicit status', { skip: scopedExecutors }, async t => {
+test('unsupported legacy PTC presentation API retains the SDK with an explicit status', { skip: batchExecution }, async t => {
   const f = await setup(t)
   f.registerTool()
   await f.fiber.dispose()
@@ -438,7 +482,7 @@ test('unsupported legacy PTC presentation API retains the SDK with an explicit s
   await f.ctx.plugin({ apply(ctx) { ctx.provide('ptcRuntime', { language: 'typescript', programFormat: 'function-body' }) } }).await()
   f.ctx.systemPrompt.section(section)
   f.ctx.tools.defaultMode = 'ptc'
-  const sdk = (await f.ctx.systemPrompt.assemble({ scope: f.agent })).sections.find(x => x.name === 'tools:sdk').text
+  const sdk = (await f.assemble()).sections.find(x => x.name === 'tools:sdk').text
   assert.ok(sdk.includes('mcp__bosun__echo'))
   assert.match(text(await f.invoke({ action: 'status' }, { parent: {} })), /host presentation API unsupported/)
 })
@@ -507,7 +551,7 @@ test('inventory includes wrapped and native services, per-scope skills and unkno
   const snapshot = await f.ctx.get('capabilityGateway').snapshot()
   assert.equal(snapshot.inventory.agentId, 'fixture-agent')
   assert.equal(snapshot.inventory.skills.find(x => x.name === 'diagnostic').managed, true)
-  assert.equal(snapshot.inventory.mcp.find(x => x.name === 'bosun').presentation, scopedExecutors ? 'native' : 'gateway')
+  assert.equal(snapshot.inventory.mcp.find(x => x.name === 'bosun').presentation, batchExecution ? 'native' : 'gateway')
   assert.equal(snapshot.inventory.mcp.find(x => x.name === 'other').managed, false)
   assert.equal(snapshot.inventory.mcp.find(x => x.name === 'missing').state, 'no_tools_observed')
   assert.equal(snapshot.activity.stats.callSuccessRate, null)
@@ -984,7 +1028,7 @@ test('the prompt carries a bounded capability index instead of the full catalog'
   await skill(f.skillRoot, 'firmware-pack', 'Build and package firmware')
   f.registerTool('mcp__bosun__echo')
   await f.invoke({ action: 'search', query: 'firmware' })
-  const section = (await f.ctx.systemPrompt.assemble({ scope: f.agent })).sections.find(x => x.name === 'capability-gateway')
+  const section = (await f.assemble()).sections.find(x => x.name === 'capability-gateway')
   assert.match(section.text, /firmware-pack/)
   assert.match(section.text, /mcp__bosun__echo/)
   assert.ok(section.text.length < 2000)
@@ -1000,7 +1044,7 @@ test('promptIndex false keeps only the pointer hint', async t => {
   const f = await setup(t, { promptIndex: false })
   await skill(f.skillRoot, 'firmware-pack', 'Build and package firmware')
   await f.invoke({ action: 'search', query: 'firmware' })
-  const section = (await f.ctx.systemPrompt.assemble({ scope: f.agent })).sections.find(x => x.name === 'capability-gateway')
+  const section = (await f.assemble()).sections.find(x => x.name === 'capability-gateway')
   assert.ok(!section.text.includes('firmware-pack'))
   assert.match(section.text, /capability/)
 })
@@ -1043,7 +1087,7 @@ test('cold prompt index follows scoped winners and never shares another agent sk
 test('failed skill index is explicitly incomplete while scoped MCP index remains usable', async t => {
   const f = await setup(t, { skillRoots: ['/nonexistent/gateway-index-fixture'] })
   f.registerTool()
-  const hint = (await f.ctx.systemPrompt.assemble({ scope: f.agent })).sections.find(x => x.name === 'capability-gateway').text
+  const hint = (await f.assemble()).sections.find(x => x.name === 'capability-gateway').text
   assert.match(hint, /Skill name index incomplete \(dependency_missing\)/)
   assert.match(hint, /mcp__bosun__echo/)
   assert.ok(!hint.includes('/nonexistent/'))
@@ -1080,7 +1124,7 @@ test('alias diagnostics preserve valid entries and expose only bounded metadata'
   assert.equal(model.complete, false)
   assert.deepEqual(model.configDiagnostics, diagnostics)
   assert.match(text(await f.invoke({ action: 'status' })), /14 alias warning/)
-  const hint = (await f.ctx.systemPrompt.assemble({ scope: f.agent })).sections.find(x => x.name === 'capability-gateway').text
+  const hint = (await f.assemble()).sections.find(x => x.name === 'capability-gateway').text
   assert.match(hint, /search coverage is incomplete/)
   assert.ok(!JSON.stringify(diagnostics).includes(root))
   assert.ok(!JSON.stringify(diagnostics).includes('private-invalid-json-secret'))
@@ -1146,8 +1190,9 @@ test('partial discovery preserves useful results without claiming a complete sea
 test('MCP discovery failure leaves managed skills searchable and status reports unknown rather than zero', async t => {
   const f = await setup(t)
   await skill(f.skillRoot, 'logs', 'Collect logs')
-  const schemas = f.ctx.tools.schemas
-  f.ctx.tools.schemas = () => { throw new Error('unavailable: private registry failure') }
+  const method = registries ? 'getAll' : 'schemas'
+  const schemas = f.ctx.tools[method]
+  f.ctx.tools[method] = () => { throw new Error('unavailable: private registry failure') }
   try {
     const partial = await f.invoke({ action: 'search', query: 'logs' })
     assert.ok(!partial.isError, text(partial))
@@ -1156,17 +1201,18 @@ test('MCP discovery failure leaves managed skills searchable and status reports 
     assert.ok(!status.isError, text(status))
     assert.match(text(status), /bosun: unknown/)
     assert.ok(!text(status).includes('private registry failure'))
-  } finally { f.ctx.tools.schemas = schemas }
+  } finally { f.ctx.tools[method] = schemas }
 })
 
 test('an uncoded discovery failure keeps its native_error prefix instead of wrapping it twice', async t => {
   const f = await setup(t, { skillRoots: [] })
-  const schemas = f.ctx.tools.schemas
-  f.ctx.tools.schemas = () => { throw new TypeError('registry exploded') }
+  const method = registries ? 'getAll' : 'schemas'
+  const schemas = f.ctx.tools[method]
+  f.ctx.tools[method] = () => { throw new TypeError('registry exploded') }
   let failed
   try {
     failed = await f.invoke({ action: 'search', query: 'echo', kind: 'mcp' })
-  } finally { f.ctx.tools.schemas = schemas }
+  } finally { f.ctx.tools[method] = schemas }
   assert.ok(failed.isError)
   assert.match(text(failed), /native_error: 能力发现不完整（mcp: native_error）/)
   assert.ok(!text(failed).includes('execution_failed'))
@@ -1259,8 +1305,10 @@ test('native profile editor saves only own scope, reloads and preserves config, 
   await writeFile(patchPath, '# Keep this profile comment\n' + stringify(patches))
   const base = join(root, 'base.yml')
   await writeFile(base, '[]\n')
-  for (const plugin of [SystemPrompt, ToolRuntime, SkillRegistry, runtime.Loader, runtime.TypertRegistry]) await ctx.plugin(plugin, {}).await()
-  const profile = { dir: root, home: join(root, 'home'), patchPath, installAnchor: join(root, 'package.json'), overlays: [], telemetryDisabledEnv: '1' }
+  for (const plugin of [...runtime.promptDependencies, SystemPrompt, ToolRuntime, SkillRegistry, runtime.Loader, runtime.TypertRegistry]) await ctx.plugin(plugin, {}).await()
+  if (registries) await ctx.plugin(runtime.NativeRegistry).await()
+  const profile = { dir: root, home: join(root, 'home'), patchPath, installAnchor: join(root, 'package.json'), overlays: [], overlayPaths: [], telemetryDisabledEnv: '1' }
+  await mkdir(profile.home)
   await ctx.plugin({ apply(c) { c.provide('profileContext', profile) } }).await()
   ctx.loader.builtins['gateway-fixture'] = gateway
   await runtime.appBoot.mountRootInclude(ctx, base, patches)

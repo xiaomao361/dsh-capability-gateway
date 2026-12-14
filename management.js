@@ -4,6 +4,8 @@ import { basename, dirname } from 'node:path'
 // Own-entry edits only. The host owns locking, persistence, rollback and reload.
 // Never expose the raw config (it may contain unrelated private values).
 export function createManagement(ctx, config, validate) {
+  // Cordis 4.2 exposes the owning context through Context.root.
+  const rootOf = context => context?.[Symbol.for('cordis.root')] ?? context?.root
   const editorOf = () => ctx.get('configEditor')
   const entryOf = editor => {
     const fiber = ctx.fiber
@@ -11,7 +13,8 @@ export function createManagement(ctx, config, validate) {
     // The host can wrap the same fiber in a contextual proxy. Its registry UID
     // and owning entry ID still identify the active instance across wrappers.
     return editor?.entries?.().find(entry => entry.fiber === fiber ||
-      (entry.fiber?.uid === fiber.uid && entry.fiber.context?.root === ctx.root &&
+      (entry.fiber?.uid === fiber.uid && rootOf(ctx) != null && rootOf(entry.fiber.context) === rootOf(ctx) &&
+        entry.options.id != null &&
         entry.options.id === fiber.entry?.options?.id))
   }
   const revisionOf = (entry, raw = entry.options.config ?? {}) => createHash('sha256').update(JSON.stringify([entry.fiber.uid, raw])).digest('hex')

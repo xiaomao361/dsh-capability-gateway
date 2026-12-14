@@ -11,7 +11,7 @@ DeepSeek Harness 的按需能力网关：把主动接管的第三方技能与 MC
 ## 它改变了什么
 
 - **被接管的技能**离开模型可见的技能目录，仍然可以由用户手动调用，通过 `capability` 加载。
-- **被接管的 MCP 服务**可通过网关按需检索和调用，调用沿用宿主的权限与 guard。原生模式下，DSH `0.2.1-rc.5` 会精简工具声明，`0.2.2-rc.1` 由宿主保留声明。
+- **被接管的 MCP 服务**可通过网关按需检索和调用，调用沿用宿主的权限与 guard。原生模式下，DSH `0.2.1-rc.5` 会精简工具声明，`0.2.2-rc.1` 和 `0.3.0-rc.1` 由宿主保留声明。
 - **PTC 模式**保留 `run_code` 与 SDK 中的 `capability`。宿主支持 SDK 精简时，受管 MCP 的完整声明按需获取。先搜索或查看工具，再通过 `tools.capability` 调用。宿主保留原 SDK 时，状态和清单会明确显示。
 - **一个入口**（`capability`）统一检索、查看和调用受管能力。
 - **一段有界的名称索引**写进系统提示，让模型知道“有哪些能力”，即使词法搜索没命中。只有名字，不含描述和 schema。
@@ -19,13 +19,13 @@ DeepSeek Harness 的按需能力网关：把主动接管的第三方技能与 MC
 
 ## 安装
 
-从 0.6.1 起，网关接受 `0.2.1-rc.5` 起的 DSH `0.2.x` 正式版和预发布版。范围内升级无需为通过兼容检查更新插件。DSH 0.3 从预发布版起重新验证。插件按运行时可用的宿主接口启用功能，自动回归覆盖 `0.2.1-rc.5` 和 `0.2.2-rc.1`。
+网关 0.8.0 支持 `>=0.2.1-rc.5 <0.4.0-0` 范围内的 DSH 正式版和预发布版，按运行时可用的宿主接口选择调用方式。自动回归覆盖 `0.2.1-rc.5`、`0.2.2-rc.1` 和 `0.3.0-rc.1`。网关依赖宿主的工具注册与执行接口，DSH 0.4 从首个预发布版起需要重新验证。
 
 ```sh
 # 在 DSH profile 目录下
 pnpm add link:/path/to/dsh-capability-gateway
-# 也可从 npm 安装：pnpm add dsh-capability-gateway@0.7.1
-# 或安装本地包：pnpm add /path/to/dsh-capability-gateway-0.7.1.tgz
+# 也可从 npm 安装：pnpm add dsh-capability-gateway@0.8.0
+# 或安装本地包：pnpm add /path/to/dsh-capability-gateway-0.8.0.tgz
 ```
 
 在 `~/.dsh/profiles/<profile>/package.json` 里注册 bundle：

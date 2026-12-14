@@ -1,4 +1,5 @@
 import { readFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { registerHooks } from 'node:module'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,8 +34,22 @@ export async function loadRuntime() {
   }
   const NativeExecutor = existsSync(join(modules, '@deepseek-ai/dsh-tool-executor-native/lib/index.js'))
     ? await load('dsh-tool-executor-native') : null
+  const registries = existsSync(join(modules, '@deepseek-ai/dsh-tool-registry-native/lib/index.js'))
+  const pipeline = pathToFileURL(join(modules, '@deepseek-ai/dsh-tools/lib/pipeline.js')).href
+  // In the app, the profile resolver supplies host packages to linked plugins.
+  if (registries) registerHooks({
+    resolve(specifier, context, next) {
+      return specifier === '@deepseek-ai/dsh-tools/pipeline' ? { url: pipeline, shortCircuit: true } : next(specifier, context)
+    },
+  })
   return {
     extracted,
+    promptDependencies: registries ? [
+      (await load('dsh-session-data')).SessionDataService, (await load('dsh-session-projection')).default,
+    ] : [],
+    ToolStep: registries ? (await import(pipeline)).ToolStep : null,
+    NativeRegistry: registries ? await load('dsh-tool-registry-native') : null,
+    PtcRegistry: registries ? await load('dsh-tool-registry-ptc') : null,
     NativeExecutor,
     PtcExecutor: NativeExecutor ? await load('dsh-tool-executor-ptc') : null,
     ...(await load('cordis')),

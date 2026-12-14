@@ -67,3 +67,17 @@ test('alias edits reject malformed existing maps with invalid_config and measure
     /invalid_arguments/,
   )
 })
+
+test('matching entry and fiber IDs from a different Cordis root cannot grant edits', async () => {
+  const root = Symbol.for('cordis.root')
+  const options = { id: 'gateway', config: {} }
+  const owner = {}
+  const entry = { options, fiber: { uid: 7, context: { [root]: {} } } }
+  const editor = { entries: () => [entry], edit() { assert.fail('unexpected edit') } }
+  const ctx = { [root]: owner, fiber: { uid: 7, entry: { options } }, get: () => editor }
+  const service = createManagement(ctx, { skillRoots: [], mcpServers: [] }, value => value)
+  assert.equal(service.snapshot({ skills: [] }).writable, false)
+  await assert.rejects(service.save({ revision: 'stale', skillRoots: [], mcpServers: [] }), /unavailable/)
+  entry.fiber.context[root] = owner
+  assert.equal(service.snapshot({ skills: [] }).writable, true)
+})

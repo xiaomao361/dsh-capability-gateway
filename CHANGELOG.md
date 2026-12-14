@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0 — 2026-12-14
+
+- Support DSH 0.3 releases and prereleases while retaining support for 0.2 from `0.2.1-rc.5`. Recheck compatibility before enabling DSH 0.4.
+- Use the DSH 0.3 native and PTC registries for scoped discovery and calls. Preserve step admission, guards and parent call tracking. Keep native declarations and trim managed entries from the TypeScript PTC SDK.
+- Resolve the host pipeline for linked development plugins and recognize the owning Cordis context when editing the gateway's configuration.
+
 ## 0.7.1 — 2026-11-27
 
 - Preserve MCP discovery and inventory grouping for configured server names with underscores at the namespace boundary.
