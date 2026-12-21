@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 — 2026-12-21
+
+- Register Capability Gateway directly in the Settings sidebar through `settings.section`. This restores access after DSH removed `settings.plugins.tab`. Existing profile settings carry over without migration.
+- Cover registration, unload and reload with the retired slot absent. Verify against the DSH `0.3.0-rc.4` runtime.
+
 ## 0.8.0 — 2026-12-14
 
 - Support DSH 0.3 releases and prereleases while retaining support for 0.2 from `0.2.1-rc.5`. Recheck compatibility before enabling DSH 0.4.

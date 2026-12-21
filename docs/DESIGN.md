@@ -4,7 +4,7 @@
 
 Host 入口 `index.js` 继续提供一个 `capability` 工具，新增 `inventory`、`history`、`stats` action。模型侧 inventory 返回当前 scope 的计数、根目录和有限异常摘要；history 返回最近 20 条记录，stats 返回当前 scope 的统计。完整能力清单仍由设置页 snapshot 返回。观察用 action 自身不计入业务调用统计。
 
-Web/桌面设置页入口 `client.js` 通过 DSH 的原生客户端模块协议加载，注册「设置 → 内置插件 → 能力网关」标签页。当前页面分为能力清单、配置、使用统计和运行日志四个视图，沿用 DSH 主题变量；不启动额外 HTTP 服务器。
+Web/桌面设置页入口 `client.js` 通过 DSH 的原生客户端模块协议加载，通过 `settings.section` 注册「设置 → 能力网关」页面。当前页面分为能力清单、配置、使用统计和运行日志四个视图，沿用 DSH 主题变量；不启动额外 HTTP 服务器。
 
 Host 注册 `capabilityGateway/snapshot`、`review`、`report`、`configure` 与 `probe` 五个 Typert Remote。它们使用 DSH 现有的通信、身份认证、global resource 授权与生命周期。客户端在挂载 Remote 后声明 `remote.capabilityGateway` 注入；卸载时撤回 namespace、样式和设置页。Host 与 Client 描述均使用 strict codec，不能使用仅 Host 可接受的 src-json 参数描述。Zod 在 Remote 边界和方法边界校验输入，输出校验为 JSON；非法筛选不能降级成「全部」。
 
@@ -409,3 +409,9 @@ MCP 数量来自当前 scope 注册清单。预计展示数为原始总数减去
 - 兼容 Cordis 4.2 的根上下文符号。代理实例仍须同时匹配根上下文、实例 UID 和配置条目 ID 才能编辑。保存继续由宿主加锁并重载。
 
 回归覆盖 DSH `0.2.1-rc.5`、`0.2.2-rc.1` 和 `0.3.0-rc.1` 的运行库。测试使用隔离配置和模拟下游工具，桌面交互和实际 MCP 服务仍需单独验收。
+
+## 27. 设置入口兼容性（0.8.1）
+
+DSH 移除 `settings.plugins.tab` 后，等待该入口的回调不会执行，即使插件和 Remote 已正常启动，设置菜单也不会显示网关。客户端现在通过 `settings.section` 注册「能力网关」，沿用 `capability-gateway` 标识、排序 40 和原有 `GatewayPanel`。配置仍由宿主的 profile 管理，无需迁移。
+
+启动回归只激活宿主声明的设置入口，并检查面板绑定、快照读取、卸载清理和再次注册。另用 DSH `0.3.0-rc.4` 的 SlotRegistry 和设置声明验证了入口的挂载、撤销和重新挂载。桌面窗口显示与交互需单独验收。

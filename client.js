@@ -620,8 +620,9 @@ window.__ModuleLoader__.load({
         document.head.appendChild(tag)
         return () => tag.remove()
       })
-      ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
-        name: 'settings.plugins.tab', id: 'capability-gateway', order: 40,
+      const section = 'settings.section'
+      ctx.slots.inject(section, () => ctx.slots.register({
+        name: section, id: 'capability-gateway', order: 40,
         label: () => '能力网关', inject: () => ({ api }),
       }, GatewayPanel))
       })

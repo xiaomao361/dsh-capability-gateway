@@ -17,15 +17,19 @@ It is a DeepSeek Harness host + client plugin. It does not proxy remote traffic,
 - **A bounded name index** is added to the system prompt so the model knows *which* capabilities exist even when lexical search would miss them. Names only — no descriptions, no schemas.
 - **A local journal** records metadata about searches and calls (never query text, arguments or results), and can be exported as a weekly report.
 
+## Missing settings after a DSH upgrade
+
+If DSH no longer shows Built-in plugins, update the gateway to **0.8.1** or later. Reload the plugin or restart DSH, then open **能力网关 → 配置** (Capability Gateway → Configuration) directly in the Settings sidebar. Your existing profile retains the skill directories, MCP servers and aliases.
+
 ## Install
 
-Gateway 0.8.0 accepts DSH releases and prereleases in `>=0.2.1-rc.5 <0.4.0-0`. It selects the available host APIs at runtime. Automated regression covers `0.2.1-rc.5`, `0.2.2-rc.1` and `0.3.0-rc.1`. DSH 0.4 needs a fresh compatibility check because the gateway uses the host's tool registry and execution pipeline.
+Gateway 0.8.1 accepts DSH releases and prereleases in `>=0.2.1-rc.5 <0.4.0-0`. It selects the available host APIs at runtime. This release was tested against the DSH `0.3.0-rc.4` runtime. DSH 0.4 needs a fresh compatibility check because the gateway uses the host's tool registry and execution pipeline.
 
 ```sh
 # from your DSH profile directory
 pnpm add link:/path/to/dsh-capability-gateway
-# Or install from npm: pnpm add dsh-capability-gateway@0.8.0
-# Or install a local package: pnpm add /path/to/dsh-capability-gateway-0.8.0.tgz
+# Or install from npm: pnpm add dsh-capability-gateway@0.8.1
+# Or install a local package: pnpm add /path/to/dsh-capability-gateway-0.8.1.tgz
 ```
 
 Register the bundle in `~/.dsh/profiles/<profile>/package.json` so the plugin layer is applied:
@@ -39,7 +43,7 @@ Register the bundle in `~/.dsh/profiles/<profile>/package.json` so the plugin la
 }
 ```
 
-After installation, open **Settings → Built-in plugins → Capability gateway → 配置**. Select MCP services and skill directories, review additions/removals, then save. The host persists and reloads the config; refresh to confirm the effective scope. Hosts without a configuration editor retain existing behavior and can use native configuration management.
+After installation, open **Settings → 能力网关 → 配置**. Select MCP services and skill directories, review additions/removals, then save. The host persists and reloads the config; refresh to confirm the effective scope. Hosts without a configuration editor retain existing behavior and can use native configuration management.
 
 Alternatively, configure the scope manually:
 
@@ -55,7 +59,7 @@ Alternatively, configure the scope manually:
 
 The package default manages nothing on purpose: what to wrap is install data, not package data. An `id` patch replaces the whole `config` object, so repeat every key you need.
 
-Reload the plugin (or restart DSH). The settings page is at **Settings → Built-in plugins → Capability gateway**.
+Reload the plugin (or restart DSH). The settings page is at **Settings → 能力网关**.
 
 ## Configuration
 

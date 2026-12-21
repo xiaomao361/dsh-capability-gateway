@@ -32,10 +32,13 @@ async function setup(t) {
   const calls = []
   class Slots extends browser.Service {
     constructor(ctx) { super(ctx, 'slots') }
-    inject(name, install) { return this.ctx.effect(install) }
+    inject(name, install) {
+      // DSH only runs installers for declared slots. The old plugins tab was removed.
+      if (name === 'settings.section') return this.ctx.effect(install)
+    }
     register(row, component) {
       return this.ctx.effect(() => {
-        assert.ok(!registrations.has(row.id), 'settings tab must not register twice')
+        assert.ok(!registrations.has(row.id), 'settings section must not register twice')
         registrations.set(row.id, { ...row, component })
         return () => registrations.delete(row.id)
       })
@@ -76,18 +79,19 @@ test('native Client Remote rejects the old src-json contribution that broke web 
   assert.equal(broken.state, 3)
 })
 
-test('native Client plugin activates, registers its tab, calls Host and fully unloads/reloads', async t => {
+test('native Client plugin registers its settings section, calls Host and fully unloads/reloads', async t => {
   const f = await setup(t)
   for (let generation = 0; generation < 2; generation++) {
     const plugin = f.client.plugin(f.plugin)
     await plugin.await()
     assert.equal(plugin.state, 2)
-    const tab = f.registrations.get('capability-gateway')
-    assert.ok(tab, 'tab must exist after boot, without rendering any page')
-    assert.equal(tab.name, 'settings.plugins.tab')
-    assert.equal(tab.label(), '能力网关')
+    const section = f.registrations.get('capability-gateway')
+    assert.ok(section, 'settings entry must exist after boot, without rendering any page')
+    assert.equal(section.name, 'settings.section')
+    assert.equal(section.label(), '能力网关')
+    assert.equal(section.component, f.plugin.GatewayPanel)
     assert.equal(f.styles(), 1)
-    const api = tab.inject().api
+    const api = section.inject().api
     const snapshot = await api.snapshot({ historyScope: 'all', limit: 10, offset: 100 })
     assert.equal(snapshot.inventory.scope, 'host-only')
     assert.equal(snapshot.activity.stats.callSuccessRate, null)
