@@ -286,7 +286,7 @@ export function apply(ctx, rawConfig) {
 
   // ── MCP discovery (native registry is the source of truth) ─────────────────
 
-  // DSH 0.3 pins native declarations and PTC bindings separately. A replacement
+  // DSH 0.3+ pins native declarations and PTC bindings separately. A replacement
   // with the same name must wait for the next step, even if it is visible now.
   function toolSchemas(exec) {
     const { agent, toolStep } = exec ?? {}
@@ -371,14 +371,17 @@ export function apply(ctx, rawConfig) {
       return {
         name: PROVIDER,
         async list(options = {}) {
+          if (options.host !== undefined && options.hostIsOnlyMachine) return []
           // A scoped overlay must not hide a protected global winner either.
           // The global view excludes our agent-scoped provider, so this does not recurse.
           const managed = await managedSkills()
           const paths = new Map(managed.map(item => [item.name, item.realPath]))
-          const host = await ctx.skills.snapshot({ cwd: options.cwd, signal: options.signal })
-          if (!host.complete) throw new Error('unavailable: global skill discovery is incomplete')
-          const protectedNames = new Set(host.skills.filter(item =>
-            !['user-agents', 'custom'].includes(item.source) || paths.get(item.name) !== item.path).map(item => item.name))
+          const { cwd, signal, host, hostIsOnlyMachine } = options
+          const catalog = await ctx.skills.snapshot({ cwd, signal, host, hostIsOnlyMachine })
+          if (!catalog.complete) throw new Error('unavailable: global skill discovery is incomplete')
+          const protectedNames = new Set(catalog.skills.filter(item =>
+            item.resourceBase?.host !== undefined || !['user-agents', 'custom'].includes(item.source) ||
+            paths.get(item.name) !== item.path).map(item => item.name))
           return managed.filter(item => !protectedNames.has(item.name)).map((skill) => ({
             name: skill.name,
             description: skill.description,
@@ -422,14 +425,29 @@ export function apply(ctx, rawConfig) {
     }
   })
 
+  // Match the native skill tool. A selected host's cwd belongs to that host,
+  // while ensure() always resolves the session's local working directory.
+  function selectedSkillHost(agent) {
+    const host = agent && ctx.get('workingDirectory')?.host?.(agent.session)
+    if (!host) return
+    return { cwd: host.cwd, host: host.id,
+      hostIsOnlyMachine: ctx.get('execHostPolicy')?.canSwitchHosts?.(agent.session) === false }
+  }
+
+  async function skillLookup({ agent, signal } = {}) {
+    const selected = selectedSkillHost(agent)
+    if (selected) return { scope: agent, signal, ...selected }
+    const cwd = agent && await ctx.get('workingDirectory')?.ensure(agent, signal)
+    return { scope: agent, signal, cwd }
+  }
+
   async function visibleSkills(exec) {
+    if (!config.wrapSkills || !config.skillRoots.length) return []
+    const options = await skillLookup(exec)
+    if (options.hostIsOnlyMachine) return []
     const scanned = await managedSkills()
     if (!scanned.length) return []
-    const workingDirectory = ctx.get('workingDirectory')
-    const cwd = exec?.agent && workingDirectory
-      ? await workingDirectory.ensure(exec.agent, exec.signal)
-      : undefined
-    const snapshot = await ctx.skills.snapshot({ scope: exec?.agent, cwd, signal: exec?.signal })
+    const snapshot = await ctx.skills.snapshot(options)
     if (!snapshot.complete) throw new Error('unavailable: native skill discovery is incomplete; retry after resolving its provider errors')
     const winners = new Set(snapshot.skills.filter((skill) => skill.provider === PROVIDER).map((skill) => skill.name))
     return scanned.filter((skill) => winners.has(skill.name))
@@ -478,7 +496,7 @@ export function apply(ctx, rawConfig) {
     if (trace) Object.assign(trace, { candidates: top.map(({ kind, name }) => ({ kind, name })), matchCount, discoveryIncomplete: unavailable.length > 0 })
     if (!top.length) {
       if (unavailable.length) throw new Error(`${unavailable[0].code}: 能力发现不完整（${unavailable.map(x => `${x.kind}: ${x.code}`).join('; ')}）；当前可用范围没有候选，不能判定为未命中。用 action=inventory 查看异常。`)
-      throw new Error('not_found: 网关范围内无匹配；这里只搜索已接管的第三方能力，不代表 DSH 没有此能力。原生、项目或未纳入能力请按原方式使用。可缩小为能力名称或短关键词，或用 kind=skill|mcp 收窄；长任务描述不推荐通用 MCP 入口。查看完整接入清单请到设置 → 内置插件 → 能力网关。')
+      throw new Error('not_found: 网关范围内无匹配；这里只搜索已接管的第三方能力，不代表 DSH 没有此能力。原生、项目或未纳入能力请按原方式使用。可缩小为能力名称或短关键词，或用 kind=skill|mcp 收窄；长任务描述不推荐通用 MCP 入口。查看完整能力清单请到设置 → 能力网关。')
     }
     const text = [
       ...(unavailable.length ? [`发现不完整（${unavailable.map(x => `${x.kind}: ${x.code}`).join('; ')}）。以下仅为当前可用部分；缺失类别的能力未知。`] : []),
@@ -531,9 +549,12 @@ export function apply(ctx, rawConfig) {
     }
     const { body } = parseFrontmatter(text)
     if (!body.trim()) throw new Error(`dependency_missing: 技能“${name}”的指令正文为空`)
+    const policy = ctx.get('execHostPolicy')
+    const localHost = exec.agent && policy?.canSwitchHosts?.(exec.agent.session) && policy.localAlias
     return [
       `<skill_content name="${escapeAttribute(name)}">`,
       '<skill_resources>',
+      ...(localHost ? [`Resource host: ${escapeAttribute(localHost)}`] : []),
       `Base directory for this skill: ${skill.baseDir}`,
       'Resolve relative paths mentioned by this skill against the base directory before using them. Load referenced resources only as needed.',
       '</skill_resources>',
@@ -608,10 +629,8 @@ export function apply(ctx, rawConfig) {
   }
 
   async function inventory(exec = {}, kind) {
-    const options = { scope: exec.agent, signal: exec.signal }
-    const directory = ctx.get('workingDirectory')
-    if (exec.agent && directory) options.cwd = await directory.ensure(exec.agent, exec.signal)
-    const roots = await Promise.all((kind === 'mcp' ? [] : config.skillRoots).map(async root => {
+    const options = kind === 'mcp' ? undefined : await skillLookup(exec)
+    const roots = await Promise.all((!options || options.hostIsOnlyMachine ? [] : config.skillRoots).map(async root => {
       try {
         const skills = await scanSkills([root])
         return { path: root, state: 'readable', count: skills.length, skills }
@@ -624,6 +643,7 @@ export function apply(ctx, rawConfig) {
     const nativeNames = new Set(native.skills.map(skill => skill.name))
     const skills = native.skills.map(skill => ({
       name: skill.name, description: bound(skill.description, 240), source: skill.source, provider: skill.provider,
+      ...(skill.resourceBase?.host !== undefined && { host: skill.resourceBase.host }),
       path: skill.path ?? null,
       managed: skill.provider === PROVIDER,
       modelInvocable: skill.invocation.modelInvocable,
@@ -766,8 +786,9 @@ export function apply(ctx, rawConfig) {
     return [
       'Capability gateway: enabled',
       `discovery: ${unavailable.length ? `incomplete (${unavailable.map(x => `${x.kind}: ${x.code}`).join('; ')})` : 'complete'}`,
-      'View inventory and routing activity in 设置 → 内置插件 → 能力网关.',
-      `skills: ${unavailable.some(x => x.kind === 'skill') ? 'unknown (discovery failed)' : `${skills.length} managed`} from ${config.skillRoots.join(', ') || '(none)'} — model catalog hidden, user invocation kept`,
+      'View inventory and routing activity in 设置 → 能力网关.',
+      selectedSkillHost(exec?.agent)?.hostIsOnlyMachine ? 'skills: local skill roots unavailable in this remote-only session' :
+        `skills: ${unavailable.some(x => x.kind === 'skill') ? 'unknown (discovery failed)' : `${skills.length} managed`} from ${config.skillRoots.join(', ') || '(none)'} — model catalog hidden, user invocation kept`,
       `mcp: ${config.mcpServers.length} wrapped server(s) — ${perServer.join('; ') || '(none)'}`,
       `MCP presentation: ${mcpUnknown ? 'unknown (discovery failed)' : !config.wrapMcp ? 'native exposure (MCP wrapping disabled)' : mcpPresentation[presentation]}`,
       `gateway tool: ${TOOL_NAME} (search / describe / load / call / status / inventory / history / stats / report)`,
@@ -964,7 +985,7 @@ function compactInventory(catalog, kind, limit) {
     }
   }
   result.anomalies = { total: anomalies.length, shown: Math.min(limit, anomalies.length), truncated: anomalies.length > limit, items: anomalies.slice(0, limit) }
-  result.fullInventory = '设置 → 内置插件 → 能力网关 → 接入清单'
+  result.fullInventory = '设置 → 能力网关 → 能力清单'
   return result
 }
 

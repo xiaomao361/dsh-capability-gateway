@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0 — 2026-12-29
+
+- Accept DSH 0.4 releases and prereleases in the engine and optional tools peer ranges. Keep support from DSH `0.2.1-rc.5` and recheck compatibility before 0.5.
+- Follow the session's execution host for skill discovery. Respect remote project overrides, omit local skills in remote-only sessions and keep remote directories out of local configuration choices.
+- Point tool messages to the current Settings sidebar. Verify native and PTC calls, settings registration and configuration handling against DSH `0.4.0-rc.1`.
+
 ## 0.8.1 — 2026-12-21
 
 - Register Capability Gateway directly in the Settings sidebar through `settings.section`. This restores access after DSH removed `settings.plugins.tab`. Existing profile settings carry over without migration.

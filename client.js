@@ -139,6 +139,7 @@ window.__ModuleLoader__.load({
                 h('dt', null, '来源'), h('dd', null, skill.source),
                 h('dt', null, '调用方式'), h('dd', null, skill.managed ? '按需通过网关加载' : skill.modelInvocable === true ? '模型可选' : skill.modelInvocable === false ? '模型不可自动选用' : '待确认'),
                 h('dt', null, '用户调用'), h('dd', null, skill.userInvocable ? '保留用户显式调用' : '未开放用户显式调用'),
+                skill.host && h(React.Fragment, null, h('dt', null, '执行主机'), h('dd', null, skill.host)),
                 h('dt', null, '位置'), h('dd', null, h('code', null, skill.path ?? '无文件路径')),
                 h('dt', null, '提供者'), h('dd', null, skill.provider ?? '未纳入当前会话')),
               onLogs && h('button', { type: 'button', onClick: () => onLogs({ kind: 'skill', name: skill.name }) }, '查看技能日志')))))))
@@ -302,7 +303,7 @@ window.__ModuleLoader__.load({
       const queryName = word.normalize('NFKC').toLowerCase()
       const sameName = row => row.name.normalize('NFKC').toLowerCase() === queryName
       const nativeServer = kind !== 'skill' && inventory?.mcp.find(row => !row.managed && (sameName(row) || row.tools.some(sameName)))
-      const nativeSkill = kind !== 'mcp' && inventory?.skills.find(row => row.state === 'native' && sameName(row))
+      const nativeSkill = kind !== 'mcp' && inventory?.skills.find(row => row.state === 'native' && !row.host && sameName(row))
       const scopeTarget = nativeServer ? { kind: 'server', name: nativeServer.name } :
         nativeSkill && management?.rootChoices.filter(root => nativeSkill.path?.startsWith(root + '/')).sort((a, b) => b.length - a.length)[0]
       const choices = [

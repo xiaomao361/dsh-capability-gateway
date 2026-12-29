@@ -2,6 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createManagement } from '../management.js'
 
+test('remote home directories are never offered as local skill roots', () => {
+  const service = createManagement({ fiber: { uid: 1 }, get: () => undefined }, { skillRoots: [], mcpServers: [] })
+  const { rootChoices } = service.snapshot({ skills: [
+    { source: 'user-agents', path: '/remote/skills/one/SKILL.md', host: 'fixture' },
+    { source: 'user-agents', path: '/local/skills/two/SKILL.md' },
+  ] })
+  assert.deepEqual(rootChoices, ['/local/skills'])
+})
+
 test('scope persistence failures and expression configs never become successful saves', async () => {
   const fiber = { uid: 1 }
   const entry = { fiber, options: { config: { skillRoots: [], mcpServers: [], maxResults: 7 } } }

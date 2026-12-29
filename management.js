@@ -23,7 +23,7 @@ export function createManagement(ctx, config, validate) {
     const entry = entryOf(editor)
     const roots = new Set(config.skillRoots)
     for (const skill of inventory.skills) {
-      if (!['user-agents', 'custom'].includes(skill.source) || !skill.path) continue
+      if (skill.host !== undefined || !['user-agents', 'custom'].includes(skill.source) || !skill.path) continue
       // Managed paths already have an authoritative root. Infer only native
       // filesystem roots; project, bundled and personal skills stay native.
       if (skill.managed) continue

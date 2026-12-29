@@ -58,6 +58,13 @@ test('native settings panel renders expandable inventory lists and escaped descr
   assert.ok(html.includes('查看会话'))
 })
 
+test('inventory identifies the execution host of remote skills', () => {
+  const inventory = { ...fixture.inventory, skills: [{ ...fixture.inventory.skills[0],
+    managed: false, state: 'native', host: 'remote-workspace', source: 'project-dsh', provider: 'filesystem' }] }
+  const html = renderToStaticMarkup(React.createElement(client.Inventory, { inventory, query: '', kind: 'skill' }))
+  assert.match(html, /执行主机.*remote-workspace/)
+})
+
 test('alias diagnostics appear with inventory and give a concrete repair action', () => {
   const snapshot = { ...fixture, inventory: { ...fixture.inventory, configDiagnostics: {
     complete: false, total: 12, shown: 2, truncated: true, items: [

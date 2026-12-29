@@ -14,19 +14,26 @@ const registries = Boolean(runtime.NativeRegistry)
 const scopedExecutors = Boolean(runtime.NativeExecutor)
 const batchExecution = registries || scopedExecutors
 
-test('DSH compatibility includes 0.2 and 0.3 releases and prereleases', { skip: !runtime.appBoot.evaluatePluginCompatibility }, async () => {
+test('DSH engine and tools peer accept 0.2–0.4 releases and prereleases', { skip: !runtime.appBoot.evaluatePluginCompatibility }, async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   if (registries) {
     // DSH supplies its pipeline to linked plugins only for declared peers.
     assert.ok(manifest.peerDependencies['@deepseek-ai/dsh-tools'])
     assert.equal(manifest.peerDependenciesMeta['@deepseek-ai/dsh-tools'].optional, true)
   }
-  const check = version => runtime.appBoot.evaluatePluginCompatibility(manifest, {}, version)
-  for (const version of ['0.2.1-rc.5', '0.2.2-rc.1', '0.2.2', '0.2.3-rc.1', '0.3.0-rc.1', '0.3.0', '0.3.1-rc.2']) {
-    assert.equal(check(version), undefined, version)
-  }
-  for (const version of ['0.2.1-rc.4', '0.4.0-rc.1', '0.4.0']) {
-    assert.ok(check(version), version)
+  // DSH ignores the peer range when engines.dsh is present.
+  const { engines, ...peersOnly } = manifest
+  assert.ok(engines.dsh)
+  for (const pkg of [manifest, peersOnly]) {
+    const check = version => runtime.appBoot.evaluatePluginCompatibility(pkg, {}, version)
+    assert.equal(check(), undefined, 'installed host')
+    for (const version of ['0.2.1-rc.5', '0.2.2-rc.1', '0.2.2', '0.2.3-rc.1', '0.3.0-rc.1', '0.3.0', '0.3.1-rc.2',
+      '0.4.0-rc.1', '0.4.0', '0.4.1-rc.1']) {
+      assert.equal(check(version), undefined, version)
+    }
+    for (const version of ['0.2.1-rc.4', '0.5.0-0', '0.5.0-rc.1', '0.5.0']) {
+      assert.ok(check(version), version)
+    }
   }
 })
 
@@ -142,7 +149,7 @@ test('MCP names with trailing underscores remain discoverable and managed', asyn
 })
 
 for (const mode of ['native', 'ptc']) {
-  test(`DSH 0.3 ${mode} rejects a replaced MCP definition until the next step`, { skip: !registries }, async t => {
+  test(`DSH registry ${mode} rejects a replaced MCP definition until the next step`, { skip: !registries }, async t => {
     const f = await setup(t)
     const remove = f.registerTool()
     const ptc = mode === 'ptc'
@@ -276,11 +283,48 @@ test('global shadow respects higher priority personal/project and scoped winners
 
 test('native filesystem rank keeps project winner above external overlay', async t => {
   const f = await setup(t)
+  await mkdir(join(f.root, '.git')) // Keep project discovery inside the fixture even with TMPDIR in a checkout.
   await skill(f.skillRoot, 'diagnostic')
   await skill(join(f.root, '.dsh/skills'), 'diagnostic', 'Project workflow', '', 'Project instructions')
   await f.ctx.plugin(filesystem, { includeDefaultRoots: true, customSkillDirs: [f.skillRoot], dshHome: join(f.root, 'dsh-home'), agentsHome: join(f.root, 'agents-home'), watch: false }).await()
   const snapshot = await f.ctx.skills.snapshot({ scope: f.agent, cwd: f.root })
   assert.equal(snapshot.skills.find(x => x.name === 'diagnostic').source, 'project-dsh')
+})
+
+test('project precedence and local skill visibility follow the selected execution host', async t => {
+  const f = await setup(t)
+  await skill(f.skillRoot, 'diagnostic')
+  await skill(f.skillRoot, 'local-only')
+  let canSwitch = true
+  await f.ctx.plugin({ apply(ctx) {
+    ctx.provide('workingDirectory', { host: () => ({ id: 'fixture', cwd: '/project' }), ensure: () => f.root })
+    ctx.provide('execHostPolicy', { canSwitchHosts: () => canSwitch, localAlias: 'workstation' })
+  } }).await()
+  f.ctx.skills.registerProvider(() => ({
+    name: 'project',
+    list: async ({ host, cwd }) => host === 'fixture' && cwd === '/project' ? [{
+      name: 'diagnostic', description: 'Remote project', provider: 'project', rank: 100,
+      invocation: { modelInvocable: true, userInvocable: true }, source: 'project-dsh',
+      resourceBase: { kind: 'directory', host, path: cwd },
+    }] : [],
+    get() {},
+  }))
+  const inventory = async () => (await f.ctx.capabilityGateway.snapshot()).inventory
+  const mixed = await inventory()
+  assert.equal(mixed.skills.find(x => x.name === 'diagnostic').state, 'native_override')
+  assert.ok((await f.invoke({ action: 'load', name: 'diagnostic' })).isError)
+  assert.match(text(await f.invoke({ action: 'load', name: 'local-only' })), /Resource host: workstation/)
+  canSwitch = false
+  const remote = await inventory()
+  assert.deepEqual(remote.skillRoots, [])
+  assert.deepEqual(remote.skills.map(x => x.name), ['diagnostic'])
+  assert.equal(remote.skills[0].host, 'fixture')
+  assert.ok(!text(await f.invoke({ action: 'status' })).includes(f.skillRoot))
+  assert.ok((await f.invoke({ action: 'load', name: 'local-only' })).isError)
+  assert.deepEqual((await f.ctx.capabilityGateway.probe({ query: 'local-only', kind: 'skill' })).results, [])
+  assert.doesNotMatch((await f.assemble()).sections.find(x => x.name === 'capability-gateway').text, /local-only/)
+  canSwitch = true
+  assert.match(text(await f.invoke({ action: 'search', query: 'local-only' })), /local-only/)
 })
 
 test('user-only skills remain user-only and symlinked opted-in skills are discoverable', async t => {
@@ -439,7 +483,7 @@ test('PTC rendering stays scoped, updates with tools, and unload restores declar
   assert.ok((await sdk()).includes('mcp__bosun__new'))
 })
 
-test('Python PTC SDK uses the host renderer and omits only managed tools', { skip: registries && 'DSH 0.3 only supports TypeScript PTC' }, async t => {
+test('Python PTC SDK uses the host renderer and omits only managed tools', { skip: registries && 'This registry supports only TypeScript PTC' }, async t => {
   const f = await setup(t)
   f.registerTool()
   f.registerTool('mcp__other__echo')
@@ -758,6 +802,7 @@ test('model inventory is compact, kind scoped and keeps discovery failures expli
   f.ctx.skills.register({ name: 'office-xlsx', description: 'Native spreadsheet functionality', content: 'Native instructions', source: 'user-dsh' })
   const allText = text(await f.invoke({ action: 'inventory', limit: 2 }))
   const all = JSON.parse(allText)
+  assert.equal(all.fullInventory, '设置 → 能力网关 → 能力清单')
   assert.equal(all.counts.skills.total, 2)
   assert.equal(all.counts.skills.managed, 1)
   assert.equal(all.counts.mcp.servers, 4)
